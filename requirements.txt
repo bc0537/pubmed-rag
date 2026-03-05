@@ -1,0 +1,12 @@
+ipykernel
+pandas
+biopython
+python-dotenv
+openpyxl
+langchain
+langchain-text-splitters
+langchain-community
+langchain-openai
+langchain-core
+langchain-pinecone
+pinecone

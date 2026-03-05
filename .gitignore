@@ -1,0 +1,8 @@
+data/*.xlsx
+data/*.csv
+notebooks/*.ipynb
+.env
+venv/
+.DS_Store
+__pycache__/
+*.pyc
