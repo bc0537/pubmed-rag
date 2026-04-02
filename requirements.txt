@@ -1,7 +1,11 @@
+# RAG
 ipykernel
 pandas
 biopython
 python-dotenv
+pinecone
+
+# Chatbot
 openpyxl
 langchain
 langchain-text-splitters
@@ -9,4 +13,11 @@ langchain-community
 langchain-openai
 langchain-core
 langchain-pinecone
-pinecone
+
+
+# Graph RAG
+neo4j
+langchain-neo4j
+
+#Tokens
+tiktoken

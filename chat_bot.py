@@ -1,86 +1,91 @@
 import os
 import time
 from dotenv import load_dotenv
-import openai
 from langchain_pinecone import PineconeVectorStore
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnablePassthrough
 from langchain_core.output_parsers import StrOutputParser
 from pinecone import Pinecone
+
 load_dotenv()
-# LangSmith tracing: set LANGCHAIN_TRACING_V2=true in .env to see latency in smith.langchain.com
 
-PINECONE_INDEX = os.getenv("PINECONE_INDEX", "pubmed-rag")
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-TEMPERATURE = float(os.getenv("TEMPERATURE", 0.7))
-MODEL = os.getenv("LLM_MODEL", "gpt-4o-mini")
-
-# Connect to existing Pinecone index (use same embedding model as when upserting)
+# --- Config ---
+PINECONE_INDEX = os.getenv("PINECONE_INDEX")
+LLM_MODEL = os.getenv("LLM_MODEL") 
+TEMPERATURE = float(os.getenv("TEMPERATURE")) 
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL")
+PINECONE_NAMESPACE = os.getenv("PINECONE_NAMESPACE")
+# --- Connection ---
 pc = Pinecone(api_key=os.getenv("PINECONE_API_KEY"))
 index = pc.Index(PINECONE_INDEX)
-embeddings = OpenAIEmbeddings(model="text-embedding-3-large", api_key=OPENAI_API_KEY)
-vector_store = PineconeVectorStore(index=index, embedding=embeddings)
+embeddings = OpenAIEmbeddings(model=EMBEDDING_MODEL)
+vector_store = PineconeVectorStore(index=index, 
+                                   embedding=embeddings, 
+                                   namespace=PINECONE_NAMESPACE)
 
-# RAG chain: retrieve relevant docs → pass to LLM → generate answer
-retriever = vector_store.as_retriever(search_kwargs={"k": 5})
+# --- Better Retriever ---
+# We use a score_threshold to ignore chunks that are mathematically irrelevant
+retriever = vector_store.as_retriever(
+    search_type="similarity_score_threshold",
+    search_kwargs={"k": 5, "score_threshold": 0.5} 
+)
 
-RAG_PROMPT = """You are a helpful assistant that answers questions based on PubMed research articles.
-Use ONLY the following context to answer with the reference URL. If the context doesn't contain relevant information, say so.
+# --- Improved Prompt Strategy ---
+# Using XML tags helps the LLM distinguish between different research papers
+SYSTEM_PROMPT = """You are a medical research assistant. Use the provided PubMed context to answer the user's question.
 
-Context:
-{context}
+STRICT RULES:
+1. ONLY use the provided context. Do not use outside knowledge.
+2. For every claim, cite the PMID or Source URL directly in the sentence.
+3. If the answer isn't in the context, say: "Based on the available research in the database, I cannot answer this."
+4. Format the output with clear bullet points if multiple papers are used.
 
-Question: {question}
+CONTEXT:
+{context}"""
 
-Answer with the reference URL:"""
+prompt = ChatPromptTemplate.from_messages([
+    ("system", SYSTEM_PROMPT),
+    ("human", "{question}"),
+])
 
-llm = ChatOpenAI(model=MODEL, temperature=TEMPERATURE, api_key=OPENAI_API_KEY)
-rag_prompt = ChatPromptTemplate.from_template(RAG_PROMPT)
+llm = ChatOpenAI(model=LLM_MODEL, temperature=TEMPERATURE)
 
+def format_docs_enhanced(docs):
+    """Formats docs with clear separators so the LLM knows which paper is which."""
+    if not docs:
+        return "No relevant research papers found."
+    
+    formatted = []
+    for i, doc in enumerate(docs):
+        metadata = doc.metadata
+        chunk_text = f"""
+        --- DOCUMENT {i+1} ---
+        PMID: {metadata.get('pmid', 'N/A')}
+        TITLE: {metadata.get('title', 'N/A')}
+        URL: {metadata.get('url', 'N/A')}
+        CONTENT: {doc.page_content}
+        """
+        formatted.append(chunk_text)
+    return "\n".join(formatted)
 
-def format_docs(docs):
-    parts = []
-    for doc in docs:
-        url = doc.metadata.get("url", "")
-        cite = f"\n[Source: {url}]" if url else ""
-        parts.append(doc.page_content + cite)
-    return "\n\n---\n\n".join(parts)
-
-
+# --- The Chain ---
 rag_chain = (
-    {"context": retriever | format_docs, "question": RunnablePassthrough()}
-    | rag_prompt
+    {"context": retriever | format_docs_enhanced, "question": RunnablePassthrough()}
+    | prompt
     | llm
     | StrOutputParser()
 )
 
-
-def ask(question: str, max_retries: int = 3) -> str:
-    """Ask a question and get an answer from the RAG system. Retries on OpenAI 500 errors."""
-    for attempt in range(max_retries):
-        try:
-            return rag_chain.invoke(question)
-        except openai.InternalServerError as e:
-            if attempt < max_retries - 1:
-                wait = 2 ** attempt  # 1s, 2s, 4s
-                print(f"  OpenAI server error, retrying in {wait}s... ({attempt + 1}/{max_retries})")
-                time.sleep(wait)
-            else:
-                raise RuntimeError(
-                    "OpenAI servers are temporarily unavailable. Please try again in a few minutes."
-                ) from e
-
+def ask(question: str):
+    try:
+        return rag_chain.invoke(question)
+    except Exception as e:
+        return f"Error connecting to AI: {str(e)}"
 
 if __name__ == "__main__":
-    print("PubMed RAG Chatbot - Ask questions about the research articles")
-    print("Index:", PINECONE_INDEX)
-    if os.getenv("LANGCHAIN_TRACING_V2", "").lower() == "true":
-        print("LangSmith tracing ON - view latency at https://smith.langchain.com")
-    print("Type 'quit' to exit\n")
-
+    print(f"🚀 Expert PubMed RAG System Active [Index: {PINECONE_INDEX}]")
     while True:
-        question = input("Your question: ").strip()
-        if not question or question.lower() in ("quit", "exit", "q"):
-            break
-        print(f"A: {ask(question)}\n")
+        user_input = input("\n🔍 Enter medical query (or 'exit'): ").strip()
+        if user_input.lower() in ("exit", "quit"): break
+        print(f"\n💡 RESPONSE:\n{ask(user_input)}")
